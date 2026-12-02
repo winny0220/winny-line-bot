@@ -1,5 +1,5 @@
 """
-小 win 家庭群組機器人 — 第一階段：鸚鵡機器人（Echo Bot）
+小wu 家庭群組機器人 — 第一階段：鸚鵡機器人（Echo Bot）
 功能：你說什麼，它就回什麼。
 目的：先把「LINE → Webhook → Flask → 回覆」這條管線打通。
 """
@@ -33,7 +33,7 @@ handler = WebhookHandler(CHANNEL_SECRET)                          # 用來「驗
 # 3) 健康檢查：用瀏覽器打開首頁，看到這行字就代表伺服器活著
 @app.route("/", methods=["GET"])
 def home():
-    return "小 win 醒著喔！"
+    return "小wu 醒著喔！"
 
 
 # 4) Webhook 入口：LINE 收到訊息後，會把資料 POST 到這個網址
