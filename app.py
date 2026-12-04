@@ -1,6 +1,6 @@
 """
-小wu 家庭群組機器人 — 第一階段 C：被點名才回應
-功能：「小wu」開頭的訊息才回覆，其他訊息安靜略過。
+小屋精靈 家庭群組機器人 — 第一階段 C：被點名才回應
+功能：「小屋精靈」「小屋」「小wu」開頭的訊息才回覆，其他訊息安靜略過。
 """
 import os
 
@@ -32,7 +32,7 @@ handler = WebhookHandler(CHANNEL_SECRET)                          # 用來「驗
 # 3) 健康檢查：用瀏覽器打開首頁，看到這行字就代表伺服器活著
 @app.route("/", methods=["GET"])
 def home():
-    return "小wu 醒著喔！"
+    return "小屋精靈醒著喔！"
 
 
 # 4) Webhook 入口：LINE 收到訊息後，會把資料 POST 到這個網址
@@ -48,22 +48,24 @@ def callback():
     return "OK"
 
 
-# 5) 觸發規則：只有「小wu」開頭才算在叫它（大小寫都可以）
-TRIGGER = "小wu"
+# 5) 觸發規則：開頭叫到任一名字才算（英文大小寫都可以）
+# 長的名字要排前面，否則「小屋精靈」會先被當成「小屋」＋「精靈」
+TRIGGERS = ("小屋精靈", "小屋", "小wu")
 
 
 def parse_command(text):
     """被點名時回傳後面的內容（可能是空字串）；沒被點名回傳 None。"""
     text = text.strip()
-    if not text.lower().startswith(TRIGGER.lower()):
-        return None
-    return text[len(TRIGGER):].lstrip(" ，,、:：　")
+    for name in TRIGGERS:
+        if text.lower().startswith(name.lower()):
+            return text[len(name):].lstrip(" ，,、:：　")
+    return None
 
 
 def make_reply(command):
     if not command:
         return "我在！有什麼事嗎？"
-    return f"小wu 收到：{command}"
+    return f"小屋精靈收到：{command}"
 
 
 # 6) 收到文字訊息：沒點名就不回
