@@ -1,7 +1,6 @@
 """
-小wu 家庭群組機器人 — 第一階段：鸚鵡機器人（Echo Bot）
-功能：你說什麼，它就回什麼。
-目的：先把「LINE → Webhook → Flask → 回覆」這條管線打通。
+小wu 家庭群組機器人 — 第一階段 C：被點名才回應
+功能：「小wu」開頭的訊息才回覆，其他訊息安靜略過。
 """
 import os
 
@@ -41,7 +40,6 @@ def home():
 def callback():
     signature = request.headers.get("X-Line-Signature", "")  # LINE 蓋的防偽印章
     body = request.get_data(as_text=True)                     # 訊息內容（JSON 文字）
-    app.logger.info("收到 Webhook：%s", body)
 
     try:
         handler.handle(body, signature)  # 驗章 → 通過才分派給下面的函式
@@ -50,17 +48,37 @@ def callback():
     return "OK"
 
 
-# 5) 真正的「鸚鵡」：收到文字訊息 → 原封不動回傳
+# 5) 觸發規則：只有「小wu」開頭才算在叫它（大小寫都可以）
+TRIGGER = "小wu"
+
+
+def parse_command(text):
+    """被點名時回傳後面的內容（可能是空字串）；沒被點名回傳 None。"""
+    text = text.strip()
+    if not text.lower().startswith(TRIGGER.lower()):
+        return None
+    return text[len(TRIGGER):].lstrip(" ，,、:：　")
+
+
+def make_reply(command):
+    if not command:
+        return "我在！有什麼事嗎？"
+    return f"小wu 收到：{command}"
+
+
+# 6) 收到文字訊息：沒點名就不回
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_text_message(event):
-    user_text = event.message.text
+    command = parse_command(event.message.text)
+    if command is None:
+        return
 
     with ApiClient(configuration) as api_client:
         line_bot_api = MessagingApi(api_client)
         line_bot_api.reply_message(
             ReplyMessageRequest(
                 reply_token=event.reply_token,  # 一次性回郵信封，只能用一次、很快過期
-                messages=[TextMessage(text=user_text)],
+                messages=[TextMessage(text=make_reply(command))],
             )
         )
 
