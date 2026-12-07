@@ -120,7 +120,8 @@ def ask_gemini(text):
                 return text
         except Exception as e:
             last_error = e
-            log.warning("Gemini 呼叫失敗：%s", type(e).__name__)
+            # 只記錯誤類型、狀態碼與 Google 的錯誤說明（不含金鑰與訊息內容）
+            log.warning("Gemini 呼叫失敗：%s code=%s %s", type(e).__name__, getattr(e, "code", None), str(getattr(e, "message", ""))[:300])
     raise RuntimeError("Gemini 無回應") from last_error
 
 
