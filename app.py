@@ -21,6 +21,7 @@ from linebot.v3.messaging import (
 from linebot.v3.webhooks import MessageEvent, TextMessageContent
 
 from persona import SYSTEM_INSTRUCTION, fill_nickname
+from weather import is_weather_request, get_weather_text
 
 # 1) 讀取 .env 檔裡的「鑰匙」（本機開發用；部署到雲端時改用平台的環境變數）
 load_dotenv()
@@ -29,6 +30,8 @@ CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 # 模型名稱放環境變數，之後換模型不用改程式
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+# 沒指定城市時查哪裡（用氣象署的正式寫法，例如 臺中市）
+WEATHER_DEFAULT_CITY = os.getenv("WEATHER_DEFAULT_CITY", "臺北市")
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("xiaowu")
@@ -125,9 +128,31 @@ def ask_gemini(text):
     raise RuntimeError("Gemini 無回應") from last_error
 
 
+def make_weather_reply(command, nickname):
+    """天氣數字由程式整理；Gemini 只負責第二段的貼心吐槽。"""
+    text, info = get_weather_text(command, WEATHER_DEFAULT_CITY)
+    if not text:
+        return "小屋查不到天氣，可能是氣象署沒回應，等一下再問一次吧。"
+    if gemini_client is None:
+        return text
+    prompt = (
+        f"天氣資料：{info['city']}，{info['wx']}，氣溫{info['min']}到{info['max']}度，"
+        f"降雨機率{info['pop']}%，體感{info['ci']}。\n"
+        "請只輸出人設規定的第二段（以「親愛的，{暱稱}」開頭），"
+        "針對這個天氣給一句帶點吐槽的生活提醒（例如帶傘、穿衣）。不要重複天氣數字，不要輸出第一段。"
+    )
+    try:
+        tip = fill_nickname(ask_gemini(prompt), nickname)
+    except Exception:
+        return text  # Gemini 失敗時，至少給準確的天氣
+    return f"{text}\n\n{tip}"
+
+
 def make_reply(command, nickname="家人", original=None):
     if not command:
         return "我在！有什麼事嗎？"
+    if is_weather_request(command):
+        return make_weather_reply(command, nickname)
     if gemini_client is None:
         return f"小屋精靈收到：{command}"
     try:
