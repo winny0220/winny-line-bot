@@ -87,7 +87,8 @@ def callback():
 TRIGGERS = ("小屋精靈", "小屋", "小wu")
 # 這些名字後面一定要空一格（或只叫名字），避免「吳政鴻…」這類句子被誤判
 SPACE_TRIGGERS = ("吳",)
-CARE_WORDS = ("生病", "不舒服", "發燒", "頭痛", "肚子痛", "受傷", "難過", "想哭", "好痛", "救命")
+CARE_WORDS = ("生病", "不舒服", "發燒", "頭痛", "肚子痛", "受傷", "難過", "傷心", "想哭", "好痛", "救命",
+              "壓力", "好累", "很累", "累死", "睡不著", "心情不好", "被罵", "考不好", "不想活")
 WHO_AM_I = ("我是誰", "你知道我是誰嗎", "我叫什麼", "我叫什麼名字", "我是哪位")
 
 
@@ -125,6 +126,17 @@ def get_display_name(line_bot_api, source):
 
 
 # 8) 產生回覆：只把「問題文字」送給 Gemini；暱稱由程式代入
+def time_note():
+    """給 Gemini 的現在時間（台灣），避免它亂猜「一大早」「晚上」。"""
+    now = gcal.now_tw()
+    h = now.hour
+    period = ("深夜" if h < 5 else "清晨" if h < 8 else "早上" if h < 11 else "中午" if h < 13
+              else "下午" if h < 18 else "晚上" if h < 23 else "深夜")
+    week = "一二三四五六日"[now.weekday()]
+    h12 = h % 12 or 12
+    return f"（現在時間：{now.month}/{now.day}（{week}）{period}{h12}點{now.minute:02d}分）\n"
+
+
 def ask_gemini(text):
     last_error = None
     # 先問主模型；忙碌或逾時就改問備用模型（兩個同時都忙的機率較低）
@@ -273,12 +285,15 @@ def make_reply(command, nickname="家人", original=None):
         return f"小屋精靈收到：{command}"
     try:
         # 送完整原句（含「小屋」），Gemini 才分得出是在叫它，還是在說屋子
-        reply = ask_gemini(original or command)
+        reply = ask_gemini(time_note() + (original or command))
     except Exception:
         if any(w in command for w in CARE_WORDS):
             # Gemini 連不上時，對方不舒服也不能只回「打瞌睡」
-            return ("小屋現在有點連不上，可是聽到你不舒服好擔心！先休息、多喝水，"
-                    "跟家人說一聲；很不舒服或有緊急狀況，馬上找身邊的人幫忙或撥 119。")
+            if "不想活" in command:
+                return ("小屋現在有點連不上，可是很擔心你。請馬上去找身邊的家人陪你，"
+                        "也可以撥 1925 安心專線（24 小時）。你不是一個人。")
+            return ("小屋現在有點連不上，可是聽到你不舒服、心情不好，好擔心你！"
+                    "先喝杯溫水、休息一下，跟家人說說話；身體很不舒服或有緊急狀況，馬上找身邊的人幫忙或撥 119。")
         return "小屋精靈剛剛打了個瞌睡，等一下再叫我一次吧。"
     return fill_nickname(reply, nickname)
 
