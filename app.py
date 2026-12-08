@@ -83,6 +83,7 @@ def callback():
 # 6) 觸發規則：開頭叫到任一名字才算（英文大小寫都可以）
 # 長的名字要排前面，否則「小屋精靈」會先被當成「小屋」＋「精靈」
 TRIGGERS = ("小屋精靈", "小屋", "小wu")
+WHO_AM_I = ("我是誰", "你知道我是誰嗎", "我叫什麼", "我叫什麼名字", "我是哪位")
 
 
 def parse_command(text):
@@ -234,6 +235,14 @@ def make_points_reply(command, source):
         return "小屋打不開點數表，等一下再試一次吧。"
 
 
+def is_id_request(command):
+    """「我的ID」「我的ID是」「群組ID是多少？」都算；太長的句子不算，避免誤判。"""
+    c = command.replace(" ", "").lower().rstrip("?？!！。")
+    if c in ("群組id", "我的id", "id"):
+        return True
+    return "id" in c and ("我" in c or "群組" in c) and len(c) <= 10
+
+
 def id_reply(source):
     """回報群組 ID 與提問者 ID，設定定時推播時用一次即可。"""
     uid = getattr(source, "user_id", None)
@@ -268,8 +277,12 @@ def handle_text_message(event):
 
     with ApiClient(configuration) as api_client:
         line_bot_api = MessagingApi(api_client)
-        if command.replace(" ", "").lower() in ("群組id", "我的id", "id"):
+        if is_id_request(command):
             reply_text = id_reply(event.source)
+        elif command.replace(" ", "").rstrip("?？!！。") in WHO_AM_I:
+            # 用 LINE 顯示名稱直接回答，不經過 Gemini（Google 忙碌時也能回）
+            nickname = get_display_name(line_bot_api, event.source)
+            reply_text = f"你是「{nickname}」呀！小屋認得你的 LINE 名字 🏠"
         elif points.is_points_request(command):
             reply_text = make_points_reply(command, event.source)
         else:
