@@ -35,6 +35,8 @@ CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 # 模型名稱放環境變數，之後換模型不用改程式
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+# 主模型忙碌（503）或逾時時改問備用模型
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
 # 沒指定城市時查哪裡（用氣象署的正式寫法，例如 臺中市）
 WEATHER_DEFAULT_CITY = os.getenv("WEATHER_DEFAULT_CITY", "臺北市")
 # 定時推播用：推播到哪個群組、以及呼叫排程網址的暗號（皆放環境變數，不進 git）
@@ -57,7 +59,7 @@ if GEMINI_API_KEY:
 
     gemini_client = genai.Client(
         api_key=GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=20000),  # 毫秒；LINE 回覆信封很快過期
+        http_options=types.HttpOptions(timeout=12000),  # 毫秒；主模型＋備用模型合計要在 LINE 回覆期限內
     )
 
 
@@ -83,6 +85,9 @@ def callback():
 # 6) 觸發規則：開頭叫到任一名字才算（英文大小寫都可以）
 # 長的名字要排前面，否則「小屋精靈」會先被當成「小屋」＋「精靈」
 TRIGGERS = ("小屋精靈", "小屋", "小wu")
+# 這些名字後面一定要空一格（或只叫名字），避免「吳政鴻…」這類句子被誤判
+SPACE_TRIGGERS = ("吳",)
+CARE_WORDS = ("生病", "不舒服", "發燒", "頭痛", "肚子痛", "受傷", "難過", "想哭", "好痛", "救命")
 WHO_AM_I = ("我是誰", "你知道我是誰嗎", "我叫什麼", "我叫什麼名字", "我是哪位")
 
 
@@ -91,6 +96,11 @@ def parse_command(text):
     text = text.strip()
     for name in TRIGGERS:
         if text.lower().startswith(name.lower()):
+            return text[len(name):].lstrip(" ，,、:：　")
+    for name in SPACE_TRIGGERS:
+        if text == name:
+            return ""
+        if text.startswith((name + " ", name + "　")):
             return text[len(name):].lstrip(" ，,、:：　")
     return None
 
@@ -117,23 +127,24 @@ def get_display_name(line_bot_api, source):
 # 8) 產生回覆：只把「問題文字」送給 Gemini；暱稱由程式代入
 def ask_gemini(text):
     last_error = None
-    for _ in range(2):  # 失敗（例如 503 暫時忙碌）就重試一次
+    # 先問主模型；忙碌或逾時就改問備用模型（兩個同時都忙的機率較低）
+    for model in dict.fromkeys((GEMINI_MODEL, GEMINI_FALLBACK_MODEL)):
         try:
             resp = gemini_client.models.generate_content(
-                model=GEMINI_MODEL,
+                model=model,
                 contents=text,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_INSTRUCTION,
                     max_output_tokens=400,
                 ),
             )
-            text = (resp.text or "").strip()
-            if text:
-                return text
+            answer = (resp.text or "").strip()
+            if answer:
+                return answer
         except Exception as e:
             last_error = e
             # 只記錯誤類型、狀態碼與 Google 的錯誤說明（不含金鑰與訊息內容）
-            log.warning("Gemini 呼叫失敗：%s code=%s %s", type(e).__name__, getattr(e, "code", None), str(getattr(e, "message", ""))[:300])
+            log.warning("Gemini 呼叫失敗（%s）：%s code=%s %s", model, type(e).__name__, getattr(e, "code", None), str(getattr(e, "message", ""))[:300])
     raise RuntimeError("Gemini 無回應") from last_error
 
 
@@ -264,6 +275,10 @@ def make_reply(command, nickname="家人", original=None):
         # 送完整原句（含「小屋」），Gemini 才分得出是在叫它，還是在說屋子
         reply = ask_gemini(original or command)
     except Exception:
+        if any(w in command for w in CARE_WORDS):
+            # Gemini 連不上時，對方不舒服也不能只回「打瞌睡」
+            return ("小屋現在有點連不上，可是聽到你不舒服好擔心！先休息、多喝水，"
+                    "跟家人說一聲；很不舒服或有緊急狀況，馬上找身邊的人幫忙或撥 119。")
         return "小屋精靈剛剛打了個瞌睡，等一下再叫我一次吧。"
     return fill_nickname(reply, nickname)
 

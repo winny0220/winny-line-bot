@@ -18,7 +18,16 @@ log = logging.getLogger("xiaowu")
 
 TZ = ZoneInfo("Asia/Taipei")
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
-KIDS = ("育呈", "育新", "育安")
+
+
+def kids():
+    """孩子名字從環境變數 POINTS_NAMES 讀（逗號分隔），程式裡不寫真名。
+    沒設時，改用 POINTS_KIDS 裡的名字。"""
+    raw = os.getenv("POINTS_NAMES", "").replace("，", ",")
+    names = [n.strip() for n in raw.split(",") if n.strip()]
+    if not names:
+        names = list(dict.fromkeys(_parse_id_map("POINTS_KIDS").values()))
+    return tuple(names)
 MAX_DELTA = 100  # 一次最多加扣 100 點，避免打錯字（例如多打一個 0）
 HISTORY_N = 3  # 「點數紀錄」列最近 3 筆
 
@@ -56,7 +65,7 @@ _service = None
 
 # ---------- 設定 ----------
 def _parse_id_map(env_name):
-    """把「Uxxx=綉稜,Uyyy=吳拔」轉成 {Uxxx: 綉稜, Uyyy: 吳拔}。"""
+    """把「Uxxx=媽媽,Uyyy=爸爸」轉成 {Uxxx: 媽媽, Uyyy: 爸爸}。"""
     result = {}
     for part in os.getenv(env_name, "").replace("，", ",").split(","):
         if "=" in part:
@@ -95,16 +104,16 @@ def _get_service():
 
 # ---------- 判斷是不是點數指令 ----------
 def is_points_request(command):
-    """有「點數」兩字，或「孩子名字＋加扣數字」才算；避免「育安 下週行程」被誤判。"""
+    """有「點數」兩字，或「孩子名字＋加扣數字」才算；避免「孩子名字 下週行程」被誤判。"""
     if "點數" in command:
         return True
     if command.startswith(("新增", "加入", "幫我加", "記一下")) or "行程" in command or "行事曆" in command:
-        return False  # 「新增 12-30 育安家長會」的 -30 不是扣點
-    return any(k in command for k in KIDS) and bool(AMOUNT_RE.search(command))
+        return False  # 「新增 12-30 家長會」的 -30 不是扣點
+    return any(k in command for k in kids()) and bool(AMOUNT_RE.search(command))
 
 
 def _names_in(command):
-    return [k for k in KIDS if k in command]
+    return [k for k in kids() if k in command]
 
 
 def _to_int(value):
@@ -149,7 +158,7 @@ def balances(rows):
     for row in rows:
         row = row + [""] * (8 - len(row))
         name = row[1].strip()
-        if name not in KIDS:
+        if name not in kids():
             continue
         after = _to_int(row[6])
         if after is None:
@@ -234,11 +243,12 @@ def handle(command, user_id, rows_reader=read_rows, writer=append_rows, today=No
 
     # 2) 只有數字沒有名字
     if m and "點" in command and not names:
-        return "要幫誰加扣點呢？例如：「小屋 育安 +5 主動協助家務」。"
+        example = kids()[0] if kids() else "孩子名字"
+        return f"要幫誰加扣點呢？例如：「小屋 {example} +5 主動協助家務」。"
 
     # 3) 查詢：決定能看誰
     if is_admin:
-        targets = names or list(KIDS)
+        targets = names or list(kids())
     elif my_kid:
         if names and names != [my_kid]:
             return "只能查自己的點數喔。"
@@ -262,5 +272,5 @@ def handle(command, user_id, rows_reader=read_rows, writer=append_rows, today=No
         return "\n\n".join(blocks)
 
     bal = balances(rows)
-    lines = ["⭐ 目前點數"] + [f"{k}：{bal.get(k, '查無')} 點" for k in targets]
+    lines = ["⭐ 目前點數"] + [(f"{k}：{bal[k]} 點" if k in bal else f"{k}：還沒有紀錄") for k in targets]
     return "\n".join(lines)

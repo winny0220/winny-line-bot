@@ -1,88 +1,127 @@
 # 小屋精靈：家庭 LINE 小管家
 
-一個部署在雲端的 LINE 機器人（原名小wu）。叫「小屋精靈」「小屋」或「小wu」都會回應。目標是成為家庭群組的小管家，目前完成「被點名才回應」。
+一個部署在雲端的家庭 LINE 機器人。在家庭群組裡叫「小屋精靈」「小屋」「小wu」或「吳 」（後面空一格）才會回應，平常安靜不打擾。
 
-- 服務首頁：https://winny-line-bot.onrender.com （免費方案，閒置後第一次開啟需要等待）
-- 技術：Python、Flask、LINE Messaging API（SDK v3）、gunicorn、Render、GitHub
+它是一位「表面傲嬌、其實溫柔」的管家：查行事曆、查天氣、記錄孩子的生活點數，每週日晚上主動提醒下週行程。
+
+- 技術：Python、Flask、LINE Messaging API（SDK v3）、Google Gemini API、Google Calendar API、Google Sheets API、中央氣象署開放資料、gunicorn、Render、GitHub Actions
+- 設計原則：**確定的事交給程式，有創意的事交給 AI**。日期、點數、天氣數字由程式計算；語氣、鼓勵與建議由 Gemini 產生。
 
 ## 目前功能
 
-| 傳送內容 | 回應 |
-|---|---|
-| `小屋`、`小屋精靈`、`小wu` | 我在！有什麼事嗎？ |
-| `小屋 晚餐吃什麼` | 小屋精靈收到：晚餐吃什麼 |
-| `小WU，早安`（大小寫皆可） | 小屋精靈收到：早安 |
-| `大家好`、`我問小屋`（不是以名字開頭） | 不回應 |
+| 功能 | 傳送內容（範例） | 回應 |
+|---|---|---|
+| 被點名才回應 | `小屋`、`小屋精靈 早安`、`吳 早安` | 我在！有什麼事嗎？ |
+| AI 人設對話 | `小屋 晚餐吃什麼` | 第一段正確回答，第二段用暱稱輕鬆吐槽（Gemini） |
+| 天氣 | `小屋 天氣`、`小屋 高雄天氣` | 中央氣象署 36 小時預報＋一句貼心提醒 |
+| 行事曆查詢 | `小屋 行事曆`、`小屋 下週行程`、`小屋 明天行程` | 讀家庭 Google 日曆，含學校行事曆事件 |
+| 新增行程 | `小屋 新增 12/30 下午3點 家長會` | Gemini 解析成日期與標題，程式檢查後寫入日曆 |
+| 點數查詢 | `小屋 點數`、`小屋 點數紀錄` | 管理員看全部；孩子只看得到自己的 |
+| 加扣點 | `小屋 孩子A +5 主動協助家務` | 寫入 Google 試算表；加點給鼓勵、扣點給改善建議 |
+| 每週推播 | （自動）每週日 20:00 | 在群組發下週一到週日的行程，沒有行程也會通知 |
+| 我是誰 | `小屋 我是誰` | 用 LINE 顯示名稱回答 |
+| 查 ID | `小屋 我的ID` | 回覆群組 ID 與個人 ID（設定權限用） |
 
-「被點名才回應」於 2026/12/4 以手機一對一聊天測試（當時名稱為小wu）。目前是固定規則判斷，尚未使用 AI 模型；尚未在群組中測試。
+2026/12/8 已在家庭群組實測：行事曆、點數讀寫、權限、週日推播、我是誰。
 
-## 運作流程（泳道）
+## 系統架構
 
 ```mermaid
-sequenceDiagram
-    participant U as 使用者
-    participant L as LINE 平台
-    participant W as 小屋精靈（Render / Flask）
-    U->>L: 傳送訊息
-    L->>W: POST /callback（附簽章）
-    W->>W: 驗證簽章
-    alt 簽章不符
-        W-->>L: 400 拒收
-    else 簽章正確，且以名字開頭
-        W->>L: 用 reply token 回覆
-        L->>U: 顯示回覆
-    else 沒有點名
-        W-->>L: 200 OK，不回覆
-    end
+flowchart LR
+    U[家人] -->|叫小屋| L[LINE 平台]
+    L -->|Webhook POST /callback| W[小屋精靈<br/>Render · Flask]
+    W --> R{指令路由}
+    R -->|我是誰／ID| P0[程式直接回答]
+    R -->|點數| S[(Google 試算表)]
+    R -->|行程| C[(Google 日曆)]
+    R -->|天氣| CWA[中央氣象署 API]
+    R -->|其他| G[Gemini]
+    S & C --> W
+    W -->|reply 回覆| L
+    GA[GitHub Actions<br/>每週日 20:00] -->|帶暗號呼叫 /cron/weekly| W
+    W -->|push 推播| L
 ```
 
-比喻：LINE 像郵局，把信寄到小屋精靈的收件櫃台；櫃台先核對印章，再看信上有沒有叫到自己。
+比喻：LINE 像郵局，把信寄到小屋精靈的櫃台；櫃台先核對印章（簽章），再看信上有沒有叫到自己，然後交給對的抽屜處理：點數簿、行事曆、天氣站，或請 AI 寫回信。GitHub Actions 是每週日晚上 8 點響的鬧鐘，敲門對了暗號，小屋才起床念下週行程。
+
+## 點數功能設計
+
+- **沿用家裡原本的 Google 試算表**，不另建資料庫；原本的表單也能照用，兩邊寫同一張表。
+- **點數由程式計算**：目前點數＝每人最後一筆「加扣點後點數」；新增時程式算出原來點數與加扣後點數。Gemini 不碰數字。
+- **權限用 LINE user ID 判斷**：管理員（爸媽）才能加扣點，孩子只能查自己。名單由管理員設定在環境變數，不能靠「我是爸爸」一句話取得權限（最小權限）。
+- **事由彈性**：常用事由用關鍵字自動對應；對不到就直接用輸入的文字當事由，情境再多都記得下來。
+- **防呆**：一次最多 100 點；「新增 12-30 家長會」裡的 `-30` 不會被當成扣點。
+- **AI 的角色**：加點給一句具體鼓勵；做錯事扣點給一個今天做得到的改善建議；兌換類（換零食等）只回「兌換成功」。只送「事由＋加或扣」給 Gemini，不送姓名與點數。
 
 ## 資安與隱私
 
 - 以 `X-Line-Signature` 驗證請求確實來自 LINE
-- 金鑰只放在本機 `.env`（不進 git）與 Render 環境變數
-- 程式不記錄訊息內容與使用者 ID
-- Render 的 GitHub 授權只開放這一個 repo（最小權限）
+- 金鑰（LINE、Gemini、氣象署、Google 服務帳戶、排程暗號）只放在 Render 環境變數與 GitHub Secrets，不進 git；`.gitignore` 擋下金鑰檔
+- Google 用**服務帳戶**存取，只分享家庭日曆與點數表這兩份，不是整個帳號
+- 排程網址 `/cron/weekly` 必須帶暗號，以常數時間比對；暗號錯誤一律回 404
+- Gemini 免費層的內容可能被用於改進產品，所以**不送姓名、使用者 ID、點數**；名字由程式在回覆時代入
+- 設為「私人」的日曆活動，小屋看不到標題也不會念出來
+- log 只記錯誤類型與狀態碼，不記訊息內容
+
+## 部署
+
+**Render（Web Service，Oregon 區域）**
+- Build：`pip install -r requirements.txt`
+- Start：`gunicorn app:app`
+- Auto-Deploy：push 到 `main` 即自動部署，出問題可 Rollback
+- 環境變數：見 `.env.example`
+
+**GitHub Actions**
+- `.github/workflows/weekly-reminder.yml`：cron `0 12 * * 0`（UTC 週日 12:00＝台灣週日 20:00），也可手動 Run workflow
+- Repository Secrets：`SERVICE_URL`、`CRON_SECRET`
 
 ## 本機執行
 
 1. `pip install -r requirements.txt`
-2. 複製 `.env.example` 為 `.env`，填入 LINE 的兩個金鑰
+2. 複製 `.env.example` 為 `.env`，填入需要的金鑰（只填 LINE 兩個也能跑，其他功能會自動略過）
 3. `python app.py`（預設 port 5000）
 4. 用 ngrok 等隧道工具取得公開網址，在 LINE Developers 設定 Webhook 為 `<網址>/callback`
-
-## 部署（Render）
-
-- Build：`pip install -r requirements.txt`
-- Start：`gunicorn app:app`
-- 環境變數：`LINE_CHANNEL_ACCESS_TOKEN`、`LINE_CHANNEL_SECRET`
-- 開啟 Auto-Deploy：push 到 `main` 即自動部署，出問題可 Rollback
 
 ## 遇到的問題與解法
 
 | 問題 | 原因 | 解法 |
 |---|---|---|
 | LINE Webhook Verify 逾時 | 免費服務休眠，喚醒太慢 | 先開首頁叫醒再 Verify |
-| 預設為付費方案 | Instance Type 預設 Starter | 手動改為 Free |
-| GitHub 頭像沒有對應帳號 | git email 打錯 | 改用 noreply email 後重新提交 |
+| 雲端呼叫 Gemini 回 400「User location is not supported」，本機正常 | Gemini API 依伺服器所在地區判斷，Render Singapore 被擋 | 新建 Oregon 區域服務，Webhook 改指新網址 |
+| 模型編造「遙控器在客廳桌上」 | 模型以為自己看得到家裡 | 人設加「你只是 LINE 機器人，看不到這個家」 |
+| 檔名 `calendar.py` 出錯 | 蓋掉 Python 內建的 calendar 模組 | 改名 `gcal.py` |
+| 服務帳戶頁面是空的 | Google Cloud 有兩個同名專案 | 用專案 ID 區分，不看專案名稱 |
+| 小屋寫入自訂事由可能被拒 | 試算表資料驗證設為「拒絕無效輸入」 | 改為「顯示警告」 |
+| GitHub Actions 一 commit 就失敗 | YAML 單行 `run:` 內有「冒號＋空格」被當成欄位 | 改用 `run: |` 多行寫法 |
+| 「小屋 我是誰」偶爾打瞌睡 | Gemini 回 503 high demand | 「我是誰」改由程式直接回答；其他對話加上備用模型 |
 
 ## 限制
 
-- 以「小屋」開頭的一般句子（例如「小屋裡好熱」）也會觸發回應
-- 免費服務閒置 15 分鐘後休眠，喚醒期間的訊息可能無法回覆
-- 免費服務的本機檔案不保存，之後的點數系統需要外部資料庫
+- Render 免費服務閒置 15 分鐘後休眠，第一則訊息可能要等約 1 分鐘
+- GitHub Actions 排程可能延遲幾分鐘
+- 免費 Gemini 偶爾忙碌（503）：先自動改問備用模型；兩個都沒回應才回保底句子，對方說身體不舒服時改回關心與求助提醒
+- LINE 輕用量方案每月 200 則推播；回覆不計，群組推播一次＝群組人數則
+- 以「小屋」開頭的一般句子（例如「小屋裡好熱」）也會觸發，人設會先反問「是在叫我嗎？」
 
 ## 開發階段
 
 - [x] 本機原句回覆機器人
-- [x] 上 GitHub、部署 Render
+- [x] 上 GitHub、部署 Render（持續部署）
 - [x] 被點名才回應
-- [ ] 人設與 AI 對話
-- [ ] 點數系統（SQL）
-- [ ] 天氣與行事曆提醒
-- [ ] 文章摘要與 AI 新聞
+- [x] 人設與 AI 對話（Gemini）
+- [x] 天氣（中央氣象署）
+- [x] 行事曆查詢與新增（Google 日曆）
+- [x] 家庭點數（Google 試算表、權限控管）
+- [x] 每週日行程推播（GitHub Actions）
+- [ ] 群組對話記錄、成員名單、「小屋 記住…」
+- [ ] 今日總結（有人問才回）
+- [x] Gemini 備用模型（主模型忙碌時切換）
+- [ ] 連結摘要
+- [ ] 本機模型版本（Ollama）
 
 ## 對應 iPAS AI 應用規劃師（中級）
 
-- L21302 部署：雲端平台、持續部署、版本回溯
+- **部署與維運**：雲端平台、持續部署、版本回溯、cron 排程、冷啟動、第三方 API 可用性
+- **資安**：最小權限、服務帳戶、Secrets 管理、請求簽章驗證
+- **資料治理**：單一資料來源、資料驗證規則、個資最小化
+- **生成式 AI 應用**：系統提示（人設）、輸出驗證、AI 與規則系統分工、降低幻覺風險
