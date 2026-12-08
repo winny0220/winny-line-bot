@@ -2,3 +2,9 @@
 venv/
 __pycache__/
 *.pyc
+
+# Google 服務帳戶金鑰與其他金鑰檔，絕對不可上傳
+*service-account*.json
+*credentials*.json
+xiaowu-bot-*.json
+test_gemini.py

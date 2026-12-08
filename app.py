@@ -3,6 +3,8 @@
 功能：「小屋精靈」「小屋」「小wu」開頭的訊息才回覆，其他訊息安靜略過。
 被點名後，把「問題文字」交給 Gemini，用 persona.py 的人設回答。
 """
+import hmac
+import json
 import logging
 import os
 
@@ -16,12 +18,15 @@ from linebot.v3.messaging import (
     ApiClient,
     MessagingApi,
     ReplyMessageRequest,
+    PushMessageRequest,
     TextMessage,
 )
 from linebot.v3.webhooks import MessageEvent, TextMessageContent
 
 from persona import SYSTEM_INSTRUCTION, fill_nickname
 from weather import is_weather_request, get_weather_text
+import gcal
+import points
 
 # 1) 讀取 .env 檔裡的「鑰匙」（本機開發用；部署到雲端時改用平台的環境變數）
 load_dotenv()
@@ -32,6 +37,9 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 # 沒指定城市時查哪裡（用氣象署的正式寫法，例如 臺中市）
 WEATHER_DEFAULT_CITY = os.getenv("WEATHER_DEFAULT_CITY", "臺北市")
+# 定時推播用：推播到哪個群組、以及呼叫排程網址的暗號（皆放環境變數，不進 git）
+LINE_GROUP_ID = os.getenv("LINE_GROUP_ID")
+CRON_SECRET = os.getenv("CRON_SECRET")
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("xiaowu")
@@ -148,9 +156,97 @@ def make_weather_reply(command, nickname):
     return f"{text}\n\n{tip}"
 
 
+# 行事曆：「新增…」「加入…」開頭是新增；提到「行事曆」「行程」是查詢
+CAL_ADD_WORDS = ("新增", "加入", "幫我加", "記一下")
+
+
+def parse_event_text(text, today):
+    """請 Gemini 把一句話解析成事件資料（JSON）；日期由程式再檢查，不信任模型。"""
+    prompt = (
+        f"今天是 {today.isoformat()}（週{gcal.WEEKDAYS[today.weekday()]}）。"
+        "請把下面這句話解析成行事曆事件，只輸出 JSON，格式："
+        '{"title": 行程名稱, "date": "YYYY-MM-DD", "start_time": "HH:MM" 或 null, '
+        '"end_time": "HH:MM" 或 null, "all_day": true 或 false}。'
+        "時間用 24 小時制（下午3點 = 15:00）。沒有時間就 all_day 為 true。"
+        "「下週三」「這週五」請依今天推算。若缺少日期或行程名稱，改輸出 "
+        '{"error": "缺少什麼"}，不可自行編造。\n句子：' + text
+    )
+    resp = gemini_client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=300),
+    )
+    return json.loads(resp.text)
+
+
+def make_calendar_reply(command, nickname):
+    if not gcal.is_configured():
+        return "小屋的行事曆還沒設定好，請管理員先完成設定。"
+    try:
+        if command.startswith(CAL_ADD_WORDS):
+            if gemini_client is None:
+                return "小屋現在沒辦法解析文字，晚點再試。"
+            today = gcal.now_tw().date()
+            data, err = gcal.validate_parsed(parse_event_text(command, today), today)
+            if err:
+                return f"小屋沒辦法新增：{err}。可以這樣說：「小屋 新增 12/20 下午3點 家長會」。"
+            return gcal.add_event(data, nickname)
+        start, end, title = gcal.range_from_text(command)
+        return gcal.format_events(gcal.list_events(start, end), title, start, end)
+    except Exception as e:  # 只記類型與狀態碼，不記內容
+        status = getattr(getattr(e, "resp", None), "status", None)
+        log.warning("行事曆處理失敗：%s status=%s", type(e).__name__, status)
+        return "小屋連不上行事曆，等一下再問一次吧。"
+
+
+POINTS_COMMENT_RULE = (
+    "你是家庭小管家「小屋精靈」，用繁體中文對家中孩子說一句話，40 字以內，不加名字、不加引號。"
+    "加點時：具體肯定這件事，溫暖鼓勵。"
+    "扣點時：不責備、不說教，給一個今天就做得到的具體改善方法，以「建議：」開頭。"
+)
+
+
+def points_comment(reason, delta):
+    """只送「事由＋加或扣」給 Gemini，不送孩子名字與點數。"""
+    if gemini_client is None:
+        return None
+    kind = "加點" if delta > 0 else "扣點"
+    resp = gemini_client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=f"{kind}，事由：{reason}",
+        config=types.GenerateContentConfig(
+            system_instruction=POINTS_COMMENT_RULE,
+            max_output_tokens=120,
+        ),
+    )
+    return (resp.text or "").strip()[:80] or None
+
+
+def make_points_reply(command, source):
+    """點數：身分用 LINE user ID 判斷；點數由程式計算，不送 Gemini。"""
+    if not points.is_configured():
+        return "小屋的點數表還沒設定好，請管理員先完成設定。"
+    try:
+        return points.handle(command, getattr(source, "user_id", None), comment_fn=points_comment)
+    except Exception as e:  # 只記類型與狀態碼，不記內容
+        status = getattr(getattr(e, "resp", None), "status", None)
+        log.warning("點數處理失敗：%s status=%s", type(e).__name__, status)
+        return "小屋打不開點數表，等一下再試一次吧。"
+
+
+def id_reply(source):
+    """回報群組 ID 與提問者 ID，設定定時推播時用一次即可。"""
+    uid = getattr(source, "user_id", None)
+    if getattr(source, "type", "user") == "group":
+        return f"群組 ID：{source.group_id}\n你的 ID：{uid}"
+    return f"你的 ID：{uid}\n（群組 ID 要在群組裡叫我才看得到）"
+
+
 def make_reply(command, nickname="家人", original=None):
     if not command:
         return "我在！有什麼事嗎？"
+    if command.startswith(CAL_ADD_WORDS) or "行事曆" in command or "行程" in command:
+        return make_calendar_reply(command, nickname)
     if is_weather_request(command):
         return make_weather_reply(command, nickname)
     if gemini_client is None:
@@ -172,13 +268,43 @@ def handle_text_message(event):
 
     with ApiClient(configuration) as api_client:
         line_bot_api = MessagingApi(api_client)
-        nickname = get_display_name(line_bot_api, event.source) if command else "家人"
+        if command.replace(" ", "").lower() in ("群組id", "我的id", "id"):
+            reply_text = id_reply(event.source)
+        elif points.is_points_request(command):
+            reply_text = make_points_reply(command, event.source)
+        else:
+            nickname = get_display_name(line_bot_api, event.source) if command else "家人"
+            reply_text = make_reply(command, nickname, event.message.text.strip())
         line_bot_api.reply_message(
             ReplyMessageRequest(
                 reply_token=event.reply_token,  # 一次性回郵信封，只能用一次、很快過期
-                messages=[TextMessage(text=make_reply(command, nickname, event.message.text.strip()))],
+                messages=[TextMessage(text=reply_text)],
             )
         )
+
+
+# 10) 定時提醒：由 GitHub Actions 每週日、週三 20:00 呼叫；帶暗號才處理，否則假裝不存在
+@app.route("/cron/weekly", methods=["GET", "POST"])
+def cron_weekly():
+    given = request.headers.get("X-Cron-Secret", "")
+    if not CRON_SECRET or not hmac.compare_digest(given.encode(), CRON_SECRET.encode()):
+        abort(404)
+    if not LINE_GROUP_ID or not gcal.is_configured():
+        return "not configured", 503
+    try:
+        start, end, title = gcal.weekly_range()
+        events = gcal.list_events(start, end)
+        # 沒有行程也要推播，讓群組知道這段時間是空的（format_events 會寫「…沒有行程。」）
+        text = "小屋精靈提醒 🏠\n" + gcal.format_events(events, title, start, end)
+        with ApiClient(configuration) as api_client:
+            MessagingApi(api_client).push_message(
+                PushMessageRequest(to=LINE_GROUP_ID, messages=[TextMessage(text=text)])
+            )
+    except Exception as e:
+        status = getattr(getattr(e, "resp", None), "status", None)
+        log.warning("定時提醒失敗：%s status=%s", type(e).__name__, status)
+        return "error", 500
+    return "sent", 200
 
 
 if __name__ == "__main__":
