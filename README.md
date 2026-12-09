@@ -49,6 +49,13 @@
 
 ## 3. 系統架構
 
+![小屋精靈系統架構](docs/images/architecture.png)
+
+> 互動版（可縮放、點選追蹤路徑）：下載 [`docs/architecture/xiaowu-architecture.html`](docs/architecture/xiaowu-architecture.html) 用瀏覽器開啟；圖的原始定義在 `xiaowu.architecture.json`（以 archify 產生並通過版面檢查）。
+
+<details>
+<summary>文字版架構圖（Mermaid，含回覆與推播方向）</summary>
+
 ```mermaid
 flowchart LR
     U[家人] -->|LINE 訊息| L[LINE Platform]
@@ -66,6 +73,8 @@ flowchart LR
     GA[GitHub Actions cron<br/>每週日 20:00] -->|Secret header<br/>/cron/weekly| W
     W -->|Push API| L
 ```
+
+</details>
 
 | 層 | 技術 |
 |---|---|

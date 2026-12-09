@@ -1,0 +1,247 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "小屋精靈 系統架構",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    {
+      "id": "family",
+      "type": "external",
+      "label": "家人",
+      "sublabel": "LINE 群組",
+      "pos": [
+        40,
+        300
+      ],
+      "size": [
+        130,
+        64
+      ]
+    },
+    {
+      "id": "line",
+      "type": "cloud",
+      "label": "LINE Platform",
+      "sublabel": "Messaging API",
+      "pos": [
+        260,
+        300
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "app",
+      "type": "backend",
+      "label": "Flask App",
+      "sublabel": "Render · gunicorn",
+      "pos": [
+        520,
+        300
+      ],
+      "size": [
+        160,
+        64
+      ],
+      "tag": "簽章驗證"
+    },
+    {
+      "id": "gemini",
+      "type": "external",
+      "label": "Google Gemini",
+      "sublabel": "主模型 → 備用模型",
+      "pos": [
+        520,
+        120
+      ],
+      "size": [
+        160,
+        64
+      ]
+    },
+    {
+      "id": "cwa",
+      "type": "external",
+      "label": "中央氣象署",
+      "sublabel": "36 小時預報",
+      "pos": [
+        520,
+        480
+      ],
+      "size": [
+        160,
+        64
+      ]
+    },
+    {
+      "id": "cron",
+      "type": "cloud",
+      "label": "GitHub Actions",
+      "sublabel": "每週日 20:00",
+      "pos": [
+        260,
+        480
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "memory",
+      "type": "database",
+      "label": "記憶試算表",
+      "sublabel": "對話紀錄・記住清單",
+      "pos": [
+        900,
+        120
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "tag": "30 天刪除"
+    },
+    {
+      "id": "points",
+      "type": "database",
+      "label": "點數試算表",
+      "sublabel": "Google Sheets",
+      "pos": [
+        900,
+        300
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "calendar",
+      "type": "database",
+      "label": "家庭日曆",
+      "sublabel": "Google Calendar",
+      "pos": [
+        900,
+        480
+      ],
+      "size": [
+        170,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "Google 服務帳戶（只共用 3 份）",
+      "wraps": [
+        "memory",
+        "points",
+        "calendar"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "family-line",
+      "from": "family",
+      "to": "line",
+      "label": "訊息",
+      "variant": "emphasis"
+    },
+    {
+      "id": "line-app",
+      "from": "line",
+      "to": "app",
+      "label": "Webhook",
+      "variant": "emphasis"
+    },
+    {
+      "id": "app-gemini",
+      "from": "app",
+      "to": "gemini",
+      "label": "去識別化",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelAt": [
+        600,
+        242
+      ]
+    },
+    {
+      "id": "app-memory",
+      "from": "app",
+      "to": "memory",
+      "label": "記憶讀寫"
+    },
+    {
+      "id": "app-points",
+      "from": "app",
+      "to": "points",
+      "label": "加扣點",
+      "labelAt": [
+        843,
+        332
+      ]
+    },
+    {
+      "id": "app-calendar",
+      "from": "app",
+      "to": "calendar",
+      "label": "行程"
+    },
+    {
+      "id": "app-cwa",
+      "from": "app",
+      "to": "cwa",
+      "label": "天氣",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelAt": [
+        600,
+        422
+      ]
+    },
+    {
+      "id": "cron-app",
+      "from": "cron",
+      "to": "app",
+      "label": "帶暗號",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "AI 與程式分工",
+      "items": [
+        "點數、日期、權限由程式計算",
+        "Gemini 只負責語氣與理解",
+        "忙碌時自動切換備用模型"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "三層對話記憶",
+      "items": [
+        "最近 24 小時對話",
+        "30 天關鍵字檢索",
+        "「記住」長期清單"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "資安與隱私",
+      "items": [
+        "金鑰只放環境變數與 Secrets",
+        "送 AI 前姓名換成代號",
+        "加扣點限白名單管理員"
+      ]
+    }
+  ]
+}
