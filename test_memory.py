@@ -90,13 +90,13 @@ def test_expired_count():
 def test_recent_and_privacy():
     fake = install()
     now = memory.now_tw()
-    memory.record([(ts(now - timedelta(hours=20)), "G1", "group", "小王", "太久以前")])
+    memory.record([(ts(now - timedelta(hours=memory.HISTORY_HOURS + 1)), "G1", "group", "小王", "太久以前")])
     memory.record([(ts(now - timedelta(minutes=5)), "G1", "group", "小王", "週三要帶體育服")])
     memory.record([(ts(now - timedelta(minutes=4)), "DM1", "user", "孩子甲", "這是私訊的祕密")])   # 私訊不會被記
     assert len(fake.tabs[memory.LOG_TAB]) == 3
     memory.record([(ts(now - timedelta(minutes=3)), "G1", "group", "小屋", "收到")])
     got = memory.recent("G1")
-    assert [g[2] for g in got] == ["週三要帶體育服", "收到"], got     # 超過 12 小時、其他聊天室都不會出現
+    assert [g[2] for g in got] == ["週三要帶體育服", "收到"], got     # 超過時間範圍、私訊都不會出現
     memory.record([(ts(now), "G1", "group", "小王", "=HYPERLINK(\"x\")")])  # RAW 存成文字
     assert fake.tabs[memory.LOG_TAB][-1][4].startswith("=")
 
@@ -134,6 +134,29 @@ def test_prompt():
         assert real not in ctx and real not in text, real              # 真名不會送出去
     assert "背景資料開始" in ctx and "家人" in text
     assert "孩子乙" in memory.unmask(text, mapping)
+
+
+def test_search():
+    rows = [
+        ("2026-11-20 10:00:00", "小王", "下週三要帶體育服"),
+        ("2026-11-21 10:00:00", "小屋", "週三要帶體育服喔"),      # 小屋自己的話不搜尋
+        ("2026-11-22 10:00:00", "阿美", "今天晚餐吃咖哩"),
+        ("2026-11-25 10:00:00", "小王", "家長會改到 12/20 下午"),
+    ]
+    got = memory.search(rows, "小屋 周三要帶什麼", k=6)
+    assert [g[2] for g in got] == ["下週三要帶體育服"], got     # 周／週視為同一字
+    assert [g[2] for g in memory.search(rows, "吳 家長會是哪天", k=6)] == ["家長會改到 12/20 下午"]
+    assert memory.search(rows, "小屋 你好", k=6) == []                 # 沒有相關的就不帶
+    assert memory.search(rows, "週三要帶什麼", exclude=[rows[0]], k=6) == []  # 已在最近對話裡的不重複
+    assert memory.search(rows, "週三要帶什麼", k=0) == []              # k=0 關閉搜尋
+
+
+def test_prompt_with_search():
+    install()
+    now = memory.now_tw()
+    memory.record([(ts(now - timedelta(days=5)), "G1", "group", "孩子甲", "週三要帶體育服")])
+    ctx, mapping, _ = memory.build_prompt("G1", "媽咪", "小屋 週三要帶什麼")
+    assert "搜尋到的相關舊對話" in ctx and "體育服" in ctx and "孩子甲" not in ctx, ctx
 
 
 if __name__ == "__main__":

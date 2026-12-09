@@ -31,9 +31,19 @@ TS_FMT = "%Y-%m-%d %H:%M:%S"
 MAX_TEXT = 500        # 每則訊息最多存 500 字
 FACT_MAX = 100        # 一條「記住」最多 100 字
 FACTS_LIMIT = 100     # 小屋記憶最多存 100 條
-HISTORY_N = 15        # 回答時帶入最近幾則
-HISTORY_HOURS = 12    # 只帶入最近幾小時內的
-SCAN_ROWS = 80        # 往回看幾列再篩選（群組很吵時，15 則可能都是別人的閒聊）
+def _env_int(name, default, low, high):
+    """讀環境變數的整數，超出範圍就夾在 low～high 之間，打錯字就用預設值。"""
+    try:
+        return min(high, max(low, int(os.getenv(name, default))))
+    except ValueError:
+        return default
+
+
+# 回答時帶入最近幾則、幾小時內的對話（可在 Render 環境變數調整）
+HISTORY_N = _env_int("MEMORY_HISTORY_N", 30, 1, 60)
+HISTORY_HOURS = _env_int("MEMORY_HISTORY_HOURS", 24, 1, 24 * 7)
+SEARCH_ROWS = 5000    # 搜尋時最多讀最近幾列（30 天內通常遠少於這個數）
+SEARCH_K = _env_int("MEMORY_SEARCH_K", 6, 0, 15)  # 關鍵字搜尋最多帶入幾則舊對話；0＝關閉搜尋
 
 _ready = False
 _lock = threading.Lock()
@@ -212,24 +222,77 @@ def maybe_purge():
 
 
 # ---------- 讀取最近對話與記住清單 ----------
-def recent(chat_id, now=None):
-    """回傳這個聊天最近的 [(時間字串, 說話者, 內容)]，最多 HISTORY_N 則、HISTORY_HOURS 小時內。"""
+def read_chat_rows(chat_id):
+    """讀這個聊天在試算表裡的所有紀錄（最多最近 SEARCH_ROWS 列），回傳 [(時間字串, 說話者, 內容)]。"""
     _ensure_tabs()
-    now = now or now_tw()
     col = _ss().values().get(spreadsheetId=_sheet_id(), range=f"'{LOG_TAB}'!A:A").execute()
     total = len(col.get("values", []))  # 含標題列
     if total < 2:
         return []
-    first = max(2, total - SCAN_ROWS + 1)
+    first = max(2, total - SEARCH_ROWS + 1)
     res = _ss().values().get(spreadsheetId=_sheet_id(), range=f"'{LOG_TAB}'!A{first}:E{total}").execute()
-    since = now - timedelta(hours=HISTORY_HOURS)
     out = []
     for r in res.get("values", []):
         r = r + [""] * (5 - len(r))
-        t = _parse_ts(r[0])
-        if r[1] == chat_id and t and t >= since and r[4]:
+        if r[1] == chat_id and r[4]:
             out.append((r[0], r[3], r[4]))
+    return out
+
+
+def recent(chat_id, now=None, rows=None):
+    """最近 HISTORY_HOURS 小時內、最多 HISTORY_N 則。"""
+    now = now or now_tw()
+    rows = read_chat_rows(chat_id) if rows is None else rows
+    since = now - timedelta(hours=HISTORY_HOURS)
+    out = [r for r in rows if (_parse_ts(r[0]) or datetime.min) >= since]
     return out[-HISTORY_N:]
+
+
+# ---------- 關鍵字搜尋（簡化版 RAG 的「檢索」） ----------
+# 中文沒有空格斷詞，所以把句子切成「相鄰兩個字」（bigram），比對問題和舊訊息有幾組相同。
+CALL_WORDS = ("小屋精靈", "小屋", "小wu", "吳 ")
+STOP_BIGRAMS = {
+    "什麼", "怎麼", "可以", "一下", "今天", "明天", "我們", "你們", "他們", "這個", "那個", "還是",
+    "就是", "因為", "所以", "但是", "如果", "沒有", "不是", "知道", "剛剛", "現在", "一個", "要不",
+    "是不", "不要", "好像", "應該", "記得", "請問", "你說", "我說", "有沒",
+}
+_SAME = str.maketrans({"周": "週", "臺": "台", "？": "", "?": "", "，": " ", "。": " ", "！": " ", "!": " "})
+
+
+def _bigrams(text):
+    t = (text or "").translate(_SAME).lower()
+    for w in CALL_WORDS:
+        t = t.replace(w.lower(), " ")
+    grams = set()
+    for chunk in t.split():
+        chars = [c for c in chunk if c.isalnum()]
+        if len(chars) == 1:
+            continue
+        for i in range(len(chars) - 1):
+            g = chars[i] + chars[i + 1]
+            if g not in STOP_BIGRAMS:
+                grams.add(g)
+    return grams
+
+
+def search(rows, query, exclude=(), k=None):
+    """在舊訊息裡找跟問題最像的幾則（只找家人說的話，不找小屋自己的回覆，避免舊的錯誤答案被當成事實）。
+    回傳依時間排序的 [(時間字串, 說話者, 內容)]。"""
+    k = SEARCH_K if k is None else k
+    q = _bigrams(query)
+    if not q or k <= 0:
+        return []
+    need = 1 if len(q) <= 3 else 2  # 問題很短時，對中一組就算；長一點至少要對中兩組，減少雜訊
+    excluded = set(exclude)
+    scored = []
+    for i, r in enumerate(rows):
+        if r in excluded or r[1] == "小屋":
+            continue
+        hit = len(q & _bigrams(r[2]))
+        if hit >= need:
+            scored.append((hit, i, r))
+    scored.sort(key=lambda x: (-x[0], -x[1]))  # 對中越多越前面；同分時越新越前面
+    return [r for _, _, r in sorted(scored[:k], key=lambda x: x[1])]
 
 
 def _all_facts():
@@ -279,15 +342,21 @@ def known_names():
 
 
 # ---------- 組成送給 Gemini 的背景資料 ----------
-def format_context(history, facts, mapping):
+def _lines(rows, mapping):
+    lines = []
+    for ts, who, text in rows:
+        t = _parse_ts(ts)
+        stamp = f"{t.month}/{t.day} {t.hour:02d}:{t.minute:02d}" if t else ts
+        lines.append(f"[{stamp}] {mask(who, mapping) if who != '小屋' else '小屋'}：{mask(text, mapping)}")
+    return "\n".join(lines)
+
+
+def format_context(history, facts, mapping, found=()):
     parts = []
+    if found:
+        parts.append("【搜尋到的相關舊對話（可能已經過時，回答時說出日期）】\n" + _lines(found, mapping))
     if history:
-        lines = []
-        for ts, who, text in history:
-            t = _parse_ts(ts)
-            stamp = f"{t.month}/{t.day} {t.hour:02d}:{t.minute:02d}" if t else ts
-            lines.append(f"[{stamp}] {mask(who, mapping) if who != '小屋' else '小屋'}：{mask(text, mapping)}")
-        parts.append("【最近的對話】\n" + "\n".join(lines))
+        parts.append("【最近的對話】\n" + _lines(history, mapping))
     if facts:
         parts.append("【家人請小屋記住的事】\n" + "\n".join("- " + mask(f["text"], mapping) for f in facts[-50:]))
     if not parts:
@@ -299,12 +368,14 @@ def format_context(history, facts, mapping):
 def build_prompt(chat_id, asker, user_text):
     """回傳 (背景資料字串, 去識別化對照表, 去識別化後的提問)。讀取失敗就回空背景，小屋照常回答。"""
     def _run():
-        history = recent(chat_id)
+        rows = read_chat_rows(chat_id)
+        history = recent(chat_id, rows=rows)
+        found = search(rows, user_text, exclude=history)
         facts = visible_facts(chat_id)
-        names = known_names() + [asker] + [w for _, w, _ in history]
+        names = known_names() + [asker] + [w for _, w, _ in history + found]
         mapping = build_aliases(names)
-        log.info("記憶背景：最近對話 %d 則、記住 %d 條", len(history), len(facts))  # 只記數量，不記內容
-        return format_context(history, facts, mapping), mapping, mask(user_text, mapping)
+        log.info("記憶背景：最近對話 %d 則、搜尋到 %d 則、記住 %d 條", len(history), len(found), len(facts))  # 只記數量
+        return format_context(history, facts, mapping, found), mapping, mask(user_text, mapping)
 
     result = _safe("build_prompt", _run)
     return result if result else ("", {}, user_text)
