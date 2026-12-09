@@ -7,6 +7,8 @@ import hmac
 import json
 import logging
 import os
+import threading
+import time
 
 from dotenv import load_dotenv
 from flask import Flask, request, abort
@@ -26,6 +28,7 @@ from linebot.v3.webhooks import MessageEvent, TextMessageContent
 from persona import SYSTEM_INSTRUCTION, fill_nickname
 from weather import is_weather_request, get_weather_text
 import gcal
+import memory
 import points
 
 # 1) 讀取 .env 檔裡的「鑰匙」（本機開發用；部署到雲端時改用平台的環境變數）
@@ -106,12 +109,20 @@ def parse_command(text):
     return None
 
 
-# 7) 取得提問者的 LINE 顯示名稱（只在程式內使用，不會送給 Gemini）
+# 7) 取得提問者的 LINE 顯示名稱（只在程式內使用，送給 Gemini 前會先換成「家人A」）
+_NAME_CACHE = {}  # (聊天ID, user_id) → (名稱, 取得時間)；名字很少改，快取 6 小時
+NAME_TTL = 6 * 3600
+
+
 def get_display_name(line_bot_api, source):
     try:
         user_id = getattr(source, "user_id", None)
         if not user_id:
             return "家人"
+        cache_key = (memory.chat_key(source)[0], user_id)
+        cached = _NAME_CACHE.get(cache_key)
+        if cached and time.time() - cached[1] < NAME_TTL:
+            return cached[0]
         source_type = getattr(source, "type", "user")
         if source_type == "group":
             profile = line_bot_api.get_group_member_profile(source.group_id, user_id)
@@ -119,7 +130,10 @@ def get_display_name(line_bot_api, source):
             profile = line_bot_api.get_room_member_profile(source.room_id, user_id)
         else:
             profile = line_bot_api.get_profile(user_id)
-        return profile.display_name or "家人"
+        name = profile.display_name or "家人"
+        if profile.display_name:
+            _NAME_CACHE[cache_key] = (name, time.time())
+        return name
     except Exception as e:  # 查不到就用預設稱呼，不影響回覆
         log.warning("取得顯示名稱失敗：%s", type(e).__name__)
         return "家人"
@@ -274,7 +288,7 @@ def id_reply(source):
     return f"你的 ID：{uid}\n（群組 ID 要在群組裡叫我才看得到）"
 
 
-def make_reply(command, nickname="家人", original=None):
+def make_reply(command, nickname="家人", original=None, source=None):
     if not command:
         return "我在！有什麼事嗎？"
     if command.startswith(CAL_ADD_WORDS) or "行事曆" in command or "行程" in command:
@@ -283,9 +297,15 @@ def make_reply(command, nickname="家人", original=None):
         return make_weather_reply(command, nickname)
     if gemini_client is None:
         return f"小屋精靈收到：{command}"
+    # 送完整原句（含「小屋」），Gemini 才分得出是在叫它，還是在說屋子
+    prompt_text = original or command
+    context, mapping = "", {}
+    if source is not None and memory.is_configured() and memory.is_enabled_for(memory.chat_key(source)[1]):
+        # 最近對話＋記住清單；名字先換成「家人A」，讀取失敗就當作沒有背景資料
+        chat_id, _ = memory.chat_key(source)
+        context, mapping, prompt_text = memory.build_prompt(chat_id, nickname, prompt_text)
     try:
-        # 送完整原句（含「小屋」），Gemini 才分得出是在叫它，還是在說屋子
-        reply = ask_gemini(time_note() + (original or command))
+        reply = memory.unmask(ask_gemini(time_note() + context + prompt_text), mapping)
     except Exception:
         if any(w in command for w in CARE_WORDS):
             # Gemini 連不上時，對方不舒服也不能只回「打瞌睡」
@@ -298,32 +318,61 @@ def make_reply(command, nickname="家人", original=None):
     return fill_nickname(reply, nickname)
 
 
-# 9) 收到文字訊息：沒點名就不回
+# 9) 收到文字訊息：沒點名就不回（但記憶功能開啟時，所有文字訊息都會記錄）
+def _record_bystander_async(source, text, when):
+    """沒叫小屋的訊息：另開執行緒查名字並記錄，不拖慢 LINE 的回應。"""
+    def run():
+        try:
+            with ApiClient(configuration) as api_client:
+                who = get_display_name(MessagingApi(api_client), source)
+            chat_id, chat_type = memory.chat_key(source)
+            memory.record([(when, chat_id, chat_type, who, text)])
+        except Exception as e:
+            log.warning("記錄訊息失敗：%s", type(e).__name__)
+    threading.Thread(target=run, daemon=True).start()
+
+
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_text_message(event):
-    command = parse_command(event.message.text)
+    text = event.message.text
+    when = memory.fmt_ts(memory.now_tw())
+    command = parse_command(text)
     if command is None:
+        if memory.is_configured() and memory.is_enabled_for(memory.chat_key(event.source)[1]):
+            _record_bystander_async(event.source, text, when)
         return
 
+    skip_record = False
     with ApiClient(configuration) as api_client:
         line_bot_api = MessagingApi(api_client)
+        speaker = get_display_name(line_bot_api, event.source)
         if is_id_request(command):
             reply_text = id_reply(event.source)
+            skip_record = True  # 回覆裡有 LINE ID，不寫進紀錄
         elif command.replace(" ", "").rstrip("?？!！。") in WHO_AM_I:
             # 用 LINE 顯示名稱直接回答，不經過 Gemini（Google 忙碌時也能回）
-            nickname = get_display_name(line_bot_api, event.source)
-            reply_text = f"你是「{nickname}」呀！小屋認得你的 LINE 名字 🏠"
+            reply_text = f"你是「{speaker}」呀！小屋認得你的 LINE 名字 🏠"
+        elif memory.is_memory_command(command):
+            chat_id, chat_type = memory.chat_key(event.source)
+            is_admin = getattr(event.source, "user_id", None) in points._parse_id_map("POINTS_ADMINS")
+            reply_text = memory.handle_command(command, chat_id, chat_type, speaker, is_admin)
         elif points.is_points_request(command):
             reply_text = make_points_reply(command, event.source)
         else:
-            nickname = get_display_name(line_bot_api, event.source) if command else "家人"
-            reply_text = make_reply(command, nickname, event.message.text.strip())
+            reply_text = make_reply(command, speaker, text.strip(), event.source)
         line_bot_api.reply_message(
             ReplyMessageRequest(
                 reply_token=event.reply_token,  # 一次性回郵信封，只能用一次、很快過期
                 messages=[TextMessage(text=reply_text)],
             )
         )
+    if memory.is_configured() and not skip_record and memory.is_enabled_for(memory.chat_key(event.source)[1]):
+        # 回覆送出後才記錄，下一則訊息就讀得到這一來一往
+        chat_id, chat_type = memory.chat_key(event.source)
+        memory.record_async([
+            (when, chat_id, chat_type, speaker, text),
+            (memory.fmt_ts(memory.now_tw()), chat_id, chat_type, "小屋", reply_text),
+        ])
 
 
 # 10) 定時提醒：由 GitHub Actions 每週日、週三 20:00 呼叫；帶暗號才處理，否則假裝不存在
@@ -347,6 +396,8 @@ def cron_weekly():
         status = getattr(getattr(e, "resp", None), "status", None)
         log.warning("定時提醒失敗：%s status=%s", type(e).__name__, status)
         return "error", 500
+    if memory.is_configured():
+        memory.purge_safe()  # 順便清掉超過保存期限的對話紀錄
     return "sent", 200
 
 
