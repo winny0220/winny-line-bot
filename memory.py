@@ -303,6 +303,7 @@ def build_prompt(chat_id, asker, user_text):
         facts = visible_facts(chat_id)
         names = known_names() + [asker] + [w for _, w, _ in history]
         mapping = build_aliases(names)
+        log.info("記憶背景：最近對話 %d 則、記住 %d 條", len(history), len(facts))  # 只記數量，不記內容
         return format_context(history, facts, mapping), mapping, mask(user_text, mapping)
 
     result = _safe("build_prompt", _run)
