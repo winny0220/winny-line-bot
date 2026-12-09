@@ -1,0 +1,16 @@
+name: 小屋精靈保持清醒
+on:
+  schedule:
+    # 每 10 分鐘敲一次門，只在台灣 06:00～23:59（UTC 22:00～15:59）
+    # Render 免費方案閒置 15 分鐘會休眠，休眠時 LINE 的訊息會掉
+    - cron: "*/10 22,23,0-15 * * *"
+  workflow_dispatch:        # 允許手動按鈕測試
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 敲門（打開首頁）
+        run: |
+          curl -fsS --retry 3 --retry-delay 20 --max-time 90 \
+            "${{ secrets.SERVICE_URL }}/" > /dev/null
+          echo "小屋醒著"
