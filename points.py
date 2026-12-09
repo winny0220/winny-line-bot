@@ -125,6 +125,8 @@ def _to_int(value):
 
 def _reason_of(text):
     """回傳 (事由, 備註)。對到常用事由時，原句放備註；對不到就用原句當事由。"""
+    # 去掉使用者自己加的外層括號，例如「（吃雞排）」→「吃雞排」，避免顯示成「（（吃雞排） -3）」
+    text = text.strip().strip("()（）[]【】「」 　").strip()
     low = text.lower()
     for reason, words in REASONS:
         if any(w in low for w in words):
