@@ -9,7 +9,7 @@
     {
       "id": "family",
       "type": "external",
-      "label": "家人",
+      "label": "使用者",
       "sublabel": "LINE 群組",
       "pos": [
         40,

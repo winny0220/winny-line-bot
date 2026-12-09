@@ -58,7 +58,7 @@
 
 ```mermaid
 flowchart LR
-    U[家人] -->|LINE 訊息| L[LINE Platform]
+    U[使用者] -->|LINE 訊息| L[LINE Platform]
     L -->|Webhook POST /callback<br/>簽章驗證| W[Flask App<br/>Render · gunicorn]
     W --> M[(記憶試算表<br/>對話紀錄／小屋記憶)]
     W --> R{指令路由}
