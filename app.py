@@ -160,6 +160,22 @@ def time_note():
     return f"（現在時間：{now.month}/{now.day}（{week}）{period}{h12}點{now.minute:02d}分）\n"
 
 
+def _log_gemini_finish(model, resp):
+    """觀測用：記錄 Gemini 為什麼停下來、用了多少 token（不記內容）。
+    finish=MAX_TOKENS 代表輸出被長度上限切斷。"""
+    try:
+        cand = (resp.candidates or [None])[0]
+        reason = getattr(getattr(cand, "finish_reason", None), "name", None) or str(getattr(cand, "finish_reason", None))
+        u = resp.usage_metadata
+        log.info("Gemini 結束（%s）：finish=%s 輸入=%s 輸出=%s 思考=%s tokens", model, reason,
+                 getattr(u, "prompt_token_count", None), getattr(u, "candidates_token_count", None),
+                 getattr(u, "thoughts_token_count", None))
+        if reason == "MAX_TOKENS":
+            log.warning("Gemini 回覆被長度上限切斷（max_output_tokens=400）")
+    except Exception as e:
+        log.info("Gemini 結束資訊讀取失敗：%s", type(e).__name__)
+
+
 def ask_gemini(text):
     last_error = None
     # 先問主模型；忙碌或逾時就改問備用模型（兩個同時都忙的機率較低）
@@ -174,6 +190,7 @@ def ask_gemini(text):
                 ),
             )
             answer = (resp.text or "").strip()
+            _log_gemini_finish(model, resp)
             if answer:
                 return answer
         except Exception as e:
