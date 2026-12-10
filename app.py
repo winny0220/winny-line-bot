@@ -27,6 +27,7 @@ from linebot.v3.webhooks import MessageEvent, TextMessageContent
 
 from persona import SYSTEM_INSTRUCTION, fill_nickname
 from weather import is_weather_request, get_weather_text
+import dedup
 import gcal
 import memory
 import points
@@ -334,6 +335,14 @@ def _record_bystander_async(source, text, when):
 
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_text_message(event):
+    # 防重複：LINE 重送時同一事件可能來兩次，處理過的就跳過（避免扣點扣兩次）
+    event_id = getattr(event, "webhook_event_id", None)
+    redelivery = bool(getattr(getattr(event, "delivery_context", None), "is_redelivery", False))
+    if dedup.seen_before(event_id):
+        log.info("略過重複事件（重送=%s）", redelivery)
+        return
+    if redelivery:
+        log.info("收到 LINE 重送的事件，第一次處理")
     text = event.message.text
     when = memory.fmt_ts(memory.now_tw())
     command = parse_command(text)
@@ -360,12 +369,22 @@ def handle_text_message(event):
             reply_text = make_points_reply(command, event.source)
         else:
             reply_text = make_reply(command, speaker, text.strip(), event.source)
-        line_bot_api.reply_message(
-            ReplyMessageRequest(
-                reply_token=event.reply_token,  # 一次性回郵信封，只能用一次、很快過期
-                messages=[TextMessage(text=reply_text)],
+        try:
+            line_bot_api.reply_message(
+                ReplyMessageRequest(
+                    reply_token=event.reply_token,  # 一次性回郵信封，只能用一次、很快過期
+                    messages=[TextMessage(text=reply_text)],
+                )
             )
-        )
+        except Exception as e:
+            # 重送的事件可能晚到，回郵信封已過期 → 改用推播送出（會用到每月推播額度）
+            target = getattr(event.source, "group_id", None) or getattr(event.source, "user_id", None)
+            if not (redelivery and target):
+                raise
+            log.warning("回覆失敗（%s），重送事件改用推播", type(e).__name__)
+            line_bot_api.push_message(
+                PushMessageRequest(to=target, messages=[TextMessage(text=reply_text)])
+            )
     if memory.is_configured() and not skip_record and memory.is_enabled_for(memory.chat_key(event.source)[1]):
         # 回覆送出後才記錄，下一則訊息就讀得到這一來一往
         chat_id, chat_type = memory.chat_key(event.source)
