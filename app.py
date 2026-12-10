@@ -79,10 +79,18 @@ def callback():
     signature = request.headers.get("X-Line-Signature", "")  # LINE 蓋的防偽印章
     body = request.get_data(as_text=True)                     # 訊息內容（JSON 文字）
 
-    try:
-        handler.handle(body, signature)  # 驗章 → 通過才分派給下面的函式
-    except InvalidSignatureError:
-        abort(400)  # 印章不對 = 不是 LINE 寄來的，拒收
+    # 先驗章；印章不對 = 不是 LINE 寄來的，拒收
+    if not handler.parser.signature_validator.validate(body, signature):
+        abort(400)
+
+    # 先應門簽收、再慢慢拆箱：馬上回 200 給 LINE，實際處理丟到背景執行。
+    # 處理（記憶、Gemini、寫紀錄）要 2～8 秒，等做完才回覆，LINE 會以為失敗而重送。
+    def run():
+        try:
+            handler.handle(body, signature)
+        except Exception:
+            log.exception("背景處理訊息失敗")
+    threading.Thread(target=run, daemon=True).start()
     return "OK"
 
 
@@ -187,9 +195,12 @@ def make_weather_reply(command, nickname):
         f"降雨機率{info['pop']}%，體感{info['ci']}。\n"
         "請只輸出人設規定的第二段（以「親愛的，{暱稱}」開頭），"
         "針對這個天氣給一句帶點吐槽的生活提醒（例如帶傘、穿衣）。不要重複天氣數字，不要輸出第一段。"
+        "動畫比方照最前面「（本次動畫：…）」的規定。"
     )
     try:
-        tip = fill_nickname(ask_gemini(prompt), nickname)
+        note = anime_note()
+        log.info("動畫抽籤（天氣）：%s", note.strip())
+        tip = fill_nickname(ask_gemini(note + prompt), nickname)
     except Exception:
         return text  # Gemini 失敗時，至少給準確的天氣
     return f"{text}\n\n{tip}"

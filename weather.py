@@ -25,8 +25,32 @@ CITIES = {
 COUNTY_FIRST = {"新竹縣": "新竹縣", "嘉義縣": "嘉義縣"}
 
 
+# 不只「天氣」：問冷熱、下雨、帶傘、幾度也算（用片語，避免「冷氣」「冷靜」被誤判）
+WEATHER_WORDS = ("天氣", "氣象", "會冷", "冷不冷", "會熱", "熱不熱", "下雨", "帶傘", "雨傘",
+                 "氣溫", "溫度", "幾度")
+
+
 def is_weather_request(command):
-    return "天氣" in command or "氣象" in command
+    return any(w in command for w in WEATHER_WORDS)
+
+
+def wanted_day(command):
+    """問的是哪一天：「明天」→ tomorrow，其餘（今天、今晚、沒說）→ now。"""
+    return "tomorrow" if ("明天" in command or "明日" in command) else "now"
+
+
+def pick_period(starts, want, today):
+    """從 36 小時預報的各時段起始時間（字串）挑一段。
+    明天：優先挑「明天 06:00 開始」的白天時段，沒有就挑第一段明天開始的；都沒有就用第一段。"""
+    if want == "tomorrow":
+        tomorrow = (today + __import__("datetime").timedelta(days=1)).isoformat()
+        for i, st in enumerate(starts):
+            if st.startswith(tomorrow) and st[11:13] == "06":
+                return i
+        for i, st in enumerate(starts):
+            if st.startswith(tomorrow):
+                return i
+    return 0
 
 
 def find_city(command, default_city):
@@ -51,16 +75,20 @@ def fetch_forecast(city, api_key, timeout=10):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def parse_forecast(data):
-    """整理成最近一個時段的資料；格式不符時回傳 None。"""
+def parse_forecast(data, want="now", today=None):
+    """整理成指定時段的資料（預設最近一段；want="tomorrow" 挑明天白天）；格式不符時回傳 None。"""
     try:
         location = data["records"]["location"][0]
         elements = {e["elementName"]: e["time"] for e in location["weatherElement"]}
-        first = lambda name: elements[name][0]["parameter"]["parameterName"]
+        if today is None:
+            from datetime import datetime, timedelta, timezone
+            today = datetime.now(timezone(timedelta(hours=8))).date()
+        i = pick_period([t["startTime"] for t in elements["Wx"]], want, today)
+        first = lambda name: elements[name][i]["parameter"]["parameterName"]
         return {
             "city": location["locationName"],
-            "start": elements["Wx"][0]["startTime"],
-            "end": elements["Wx"][0]["endTime"],
+            "start": elements["Wx"][i]["startTime"],
+            "end": elements["Wx"][i]["endTime"],
             "wx": first("Wx"),
             "pop": first("PoP"),
             "min": first("MinT"),
@@ -89,7 +117,7 @@ def get_weather_text(command, default_city="臺北市"):
         return None, None
     city = find_city(command, default_city)
     try:
-        info = parse_forecast(fetch_forecast(city, api_key))
+        info = parse_forecast(fetch_forecast(city, api_key), wanted_day(command))
     except Exception as e:  # 不記錄網址（網址內含金鑰）
         log.warning("氣象署呼叫失敗：%s", type(e).__name__)
         return None, None
