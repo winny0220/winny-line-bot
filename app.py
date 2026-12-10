@@ -25,7 +25,7 @@ from linebot.v3.messaging import (
 )
 from linebot.v3.webhooks import MessageEvent, TextMessageContent
 
-from persona import SYSTEM_INSTRUCTION, fill_nickname
+from persona import SYSTEM_INSTRUCTION, fill_nickname, anime_note
 from weather import is_weather_request, get_weather_text
 import dedup
 import gcal
@@ -306,7 +306,9 @@ def make_reply(command, nickname="家人", original=None, source=None):
         chat_id, _ = memory.chat_key(source)
         context, mapping, prompt_text = memory.build_prompt(chat_id, nickname, prompt_text)
     try:
-        reply = memory.unmask(ask_gemini(time_note() + context + prompt_text), mapping)
+        note = anime_note()
+        log.info("動畫抽籤：%s", note.strip())
+        reply = memory.unmask(ask_gemini(time_note() + note + context + prompt_text), mapping)
     except Exception:
         if any(w in command for w in CARE_WORDS):
             # Gemini 連不上時，對方不舒服也不能只回「打瞌睡」
